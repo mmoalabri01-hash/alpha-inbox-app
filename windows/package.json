@@ -1,0 +1,45 @@
+{
+  "name": "alpha-inbox",
+  "version": "1.0.0",
+  "description": "رسائل alpha — تطبيق صندوق رسائل المجتمع",
+  "author": "alpha",
+  "license": "MIT",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build": "electron-builder --win"
+  },
+  "build": {
+    "appId": "com.alpha.inbox",
+    "productName": "alpha Inbox",
+    "copyright": "Copyright © 2026 alpha",
+    "icon": "build/icon.ico",
+    "artifactName": "alpha-Inbox-Setup-${version}.${ext}",
+    "asar": true,
+    "files": [
+      "main.js",
+      "package.json",
+      "build/icon.ico"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "win": {
+      "target": "nsis",
+      "icon": "build/icon.ico"
+    },
+    "nsis": {
+      "oneClick": true,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": false,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "رسائل alpha",
+      "uninstallDisplayName": "رسائل alpha"
+    }
+  },
+  "devDependencies": {
+    "electron": "44.9.0",
+    "electron-builder": "26.15.3"
+  }
+}
