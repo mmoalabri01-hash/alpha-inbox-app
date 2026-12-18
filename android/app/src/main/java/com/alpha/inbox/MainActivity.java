@@ -3,11 +3,6 @@ package com.alpha.inbox;
 import android.Manifest;
 import android.annotation.SuppressLint;
 import android.app.Activity;
-import android.app.Notification;
-import android.app.NotificationChannel;
-import android.app.NotificationManager;
-import android.app.PendingIntent;
-import android.content.Context;
 import android.content.Intent;
 import android.content.SharedPreferences;
 import android.content.pm.PackageManager;
@@ -15,6 +10,7 @@ import android.graphics.Color;
 import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
+import android.provider.Settings;
 import android.view.View;
 import android.webkit.CookieManager;
 import android.webkit.JavascriptInterface;
@@ -35,18 +31,25 @@ import java.util.Collections;
  * Loads the alpha inbox Worker inside the app's own WebView (no browser UI)
  * and bridges the Web Notification API used by inbox v7 to real Android
  * notifications, so the "تفعيل الإشعارات" bell works inside the app.
+ *
+ * Background polling runs in AlphaPollService, so new messages still trigger
+ * notifications when the app is minimized or swiped away.
  */
 public class MainActivity extends Activity {
 
     static final String START_URL = "https://alpha-form-to-discord.mmoalabri01.workers.dev/";
     static final String HOST = "alpha-form-to-discord.mmoalabri01.workers.dev";
-    static final String CHANNEL_ID = "alpha_inbox";
-    static final int REQ_NOTIFICATIONS = 1001;
-    static final int NOTIFY_BASE_ID = 4100;
+    static final String CHANNEL_ID = Notify.CHANNEL_ID;
+    static final int REQ_NOTIFICATIONS = Notify.REQ_NOTIFICATIONS;
+
+    private static volatile boolean appVisible = false;
 
     private WebView webView;
     private SharedPreferences prefs;
-    private int notifySeq = 0;
+
+    static boolean isAppVisible() {
+        return appVisible;
+    }
 
     // Injected at document start (before the page's own scripts run) so the
     // inbox page sees a standard Notification API backed by native Android
@@ -91,7 +94,7 @@ public class MainActivity extends Activity {
 
         getWindow().setStatusBarColor(Color.parseColor("#04070F"));
         getWindow().setNavigationBarColor(Color.parseColor("#04070F"));
-        createChannel();
+        Notify.createChannels(this);
 
         webView = new WebView(this);
         webView.setBackgroundColor(Color.parseColor("#04070F"));
@@ -104,13 +107,13 @@ public class MainActivity extends Activity {
         s.setAllowFileAccess(false);
         s.setAllowContentAccess(false);
         s.setMixedContentMode(WebSettings.MIXED_CONTENT_NEVER_ALLOW);
-        s.setUserAgentString(s.getUserAgentString() + " alphaInboxApp/1.0");
+        s.setUserAgentString(s.getUserAgentString() + " alphaInboxApp/1.1");
 
         CookieManager cookies = CookieManager.getInstance();
         cookies.setAcceptCookie(true);
         cookies.setAcceptThirdPartyCookies(webView, true);
 
-        // Native bridge for notifications.
+        // Native bridge for notifications + background service control.
         webView.addJavascriptInterface(new NotifyBridge(), "AlphaNotify");
 
         // Inject the Notification shim before any page script executes.
@@ -149,6 +152,21 @@ public class MainActivity extends Activity {
     }
 
     @Override
+    protected void onResume() {
+        super.onResume();
+        appVisible = true;
+        syncPagePermission();
+        startPollServiceIfAllowed();
+    }
+
+    @Override
+    protected void onPause() {
+        appVisible = false;
+        try { CookieManager.getInstance().flush(); } catch (Throwable ignored) {}
+        super.onPause();
+    }
+
+    @Override
     public void onBackPressed() {
         if (webView != null && webView.canGoBack()) {
             webView.goBack();
@@ -167,32 +185,62 @@ public class MainActivity extends Activity {
 
     // ---------- notification plumbing ----------
 
-    private void createChannel() {
-        if (Build.VERSION.SDK_INT >= 26) {
-            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            if (nm == null) return;
-            NotificationChannel ch = new NotificationChannel(
-                CHANNEL_ID, "رسائل alpha", NotificationManager.IMPORTANCE_HIGH
-            );
-            ch.setDescription("إشعارات الرسائل الجديدة في صندوق alpha");
-            ch.enableLights(true);
-            ch.setLightColor(Color.parseColor("#22D3EE"));
-            ch.enableVibration(true);
-            ch.setShowBadge(true);
-            nm.createNotificationChannel(ch);
+    private String permissionState() {
+        if (Notify.hasPermission(this)) return "granted";
+        if (Build.VERSION.SDK_INT >= 33) {
+            boolean runtime = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                == PackageManager.PERMISSION_GRANTED;
+            // Runtime allowed but notifications/channel disabled in system settings.
+            if (runtime) return "denied";
+            boolean asked = prefs.getBoolean("notif_asked", false);
+            if (asked && !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+                return "denied";
+            }
+            return "default";
         }
+        // Android < 13 with notifications turned off in system settings.
+        return "denied";
     }
 
-    private boolean hasNotificationPermission() {
-        if (Build.VERSION.SDK_INT >= 33) {
-            return checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
-                == PackageManager.PERMISSION_GRANTED;
-        }
-        if (Build.VERSION.SDK_INT >= 24) {
-            NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-            return nm == null || nm.areNotificationsEnabled();
-        }
-        return true;
+    private void syncPagePermission() {
+        if (webView == null) return;
+        String state = permissionState();
+        webView.evaluateJavascript(
+            "window.__alphaSetNotifyPermission && window.__alphaSetNotifyPermission('" + state + "')",
+            null
+        );
+    }
+
+    private void openNotificationSettings() {
+        try {
+            Intent intent;
+            if (Build.VERSION.SDK_INT >= 26) {
+                intent = new Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS);
+                intent.putExtra(Settings.EXTRA_APP_PACKAGE, getPackageName());
+            } else {
+                intent = new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS);
+                intent.setData(Uri.parse("package:" + getPackageName()));
+            }
+            intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(intent);
+        } catch (Throwable ignored) { /* settings screen unavailable */ }
+    }
+
+    private void startPollServiceIfAllowed() {
+        if (!prefs.getBoolean("bg_poll", true)) return;
+        if (!Notify.hasPermission(this)) return;
+        try {
+            Intent svc = new Intent(this, AlphaPollService.class);
+            if (Build.VERSION.SDK_INT >= 26) {
+                startForegroundService(svc);
+            } else {
+                startService(svc);
+            }
+        } catch (Throwable ignored) { /* background start blocked */ }
+    }
+
+    private void stopPollService() {
+        try { stopService(new Intent(this, AlphaPollService.class)); } catch (Throwable ignored) {}
     }
 
     private void deliverPermissionResult(boolean ok) {
@@ -209,69 +257,19 @@ public class MainActivity extends Activity {
         if (requestCode == REQ_NOTIFICATIONS) {
             boolean ok = grantResults.length > 0 && grantResults[0] == PackageManager.PERMISSION_GRANTED;
             deliverPermissionResult(ok);
+            if (ok) startPollServiceIfAllowed();
+            syncPagePermission();
         }
     }
 
     private void postNotification(String title, String body, String tag) {
-        if (!hasNotificationPermission()) return;
-        createChannel();
-
-        NotificationManager nm = (NotificationManager) getSystemService(Context.NOTIFICATION_SERVICE);
-        if (nm == null) return;
-
-        Intent intent = new Intent(this, MainActivity.class);
-        intent.setFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP | Intent.FLAG_ACTIVITY_CLEAR_TOP);
-        int flags = PendingIntent.FLAG_UPDATE_CURRENT;
-        if (Build.VERSION.SDK_INT >= 23) flags |= PendingIntent.FLAG_IMMUTABLE;
-        PendingIntent pi = PendingIntent.getActivity(this, 0, intent, flags);
-
-        String safeTitle = (title == null || title.trim().isEmpty()) ? "رسالة جديدة — alpha" : title;
-        String safeBody = body == null ? "" : body;
-
-        Notification.Builder b;
-        if (Build.VERSION.SDK_INT >= 26) {
-            b = new Notification.Builder(this, CHANNEL_ID);
-        } else {
-            b = new Notification.Builder(this);
-        }
-        b.setSmallIcon(R.drawable.ic_stat_notify)
-            .setContentTitle(safeTitle)
-            .setContentText(safeBody)
-            .setStyle(new Notification.BigTextStyle().bigText(safeBody))
-            .setAutoCancel(true)
-            .setContentIntent(pi)
-            .setShowWhen(true)
-            .setWhen(System.currentTimeMillis());
-        if (Build.VERSION.SDK_INT < 26) {
-            b.setPriority(Notification.PRIORITY_HIGH);
-            b.setDefaults(Notification.DEFAULT_ALL);
-        }
-
-        int id;
-        if (tag == null || tag.isEmpty()) {
-            id = NOTIFY_BASE_ID + (notifySeq++ % 1000);
-        } else {
-            id = tag.hashCode() & 0x7fffffff;
-            if (id == 0) id = NOTIFY_BASE_ID;
-        }
-        try {
-            nm.notify(id, b.build());
-        } catch (Throwable ignored) { /* notification blocked */ }
+        Notify.show(this, title, body, tag);
     }
 
     private class NotifyBridge {
         @JavascriptInterface
         public String getPermission() {
-            if (hasNotificationPermission()) return "granted";
-            if (Build.VERSION.SDK_INT >= 33) {
-                boolean asked = prefs.getBoolean("notif_asked", false);
-                if (asked && !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
-                    return "denied";
-                }
-                return "default";
-            }
-            // Android < 13 with notifications turned off in system settings.
-            return "denied";
+            return permissionState();
         }
 
         @JavascriptInterface
@@ -279,16 +277,22 @@ public class MainActivity extends Activity {
             runOnUiThread(new Runnable() {
                 @Override
                 public void run() {
-                    if (hasNotificationPermission()) {
+                    if (Notify.hasPermission(MainActivity.this)) {
                         deliverPermissionResult(true);
+                        startPollServiceIfAllowed();
                         return;
                     }
                     if (Build.VERSION.SDK_INT >= 33) {
+                        boolean runtime = checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)
+                            == PackageManager.PERMISSION_GRANTED;
                         boolean asked = prefs.getBoolean("notif_asked", false);
-                        if (asked && !shouldShowRequestPermissionRationale(Manifest.permission.POST_NOTIFICATIONS)) {
+                        if (runtime || (asked && !shouldShowRequestPermissionRationale(
+                                Manifest.permission.POST_NOTIFICATIONS))) {
                             Toast.makeText(MainActivity.this,
                                 "الإشعارات محظورة — فعّلها من إعدادات التطبيق", Toast.LENGTH_LONG).show();
                             deliverPermissionResult(false);
+                            syncPagePermission();
+                            openNotificationSettings();
                             return;
                         }
                         prefs.edit().putBoolean("notif_asked", true).apply();
@@ -297,6 +301,8 @@ public class MainActivity extends Activity {
                         Toast.makeText(MainActivity.this,
                             "فعّل الإشعارات من إعدادات الجهاز", Toast.LENGTH_LONG).show();
                         deliverPermissionResult(false);
+                        syncPagePermission();
+                        openNotificationSettings();
                     }
                 }
             });
@@ -308,6 +314,36 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     postNotification(title, body, tag);
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void setEnabled(final boolean on) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    boolean was = prefs.getBoolean("bg_poll", true);
+                    prefs.edit().putBoolean("bg_poll", on).apply();
+                    if (on) {
+                        startPollServiceIfAllowed();
+                    } else {
+                        stopPollService();
+                    }
+                    // Re-enabling starts fresh so old messages don't notify retroactively.
+                    if (on && !was) {
+                        prefs.edit().putBoolean("bg_seen_init", false).remove("bg_seen").apply();
+                    }
+                }
+            });
+        }
+
+        @JavascriptInterface
+        public void openSettings() {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    openNotificationSettings();
                 }
             });
         }

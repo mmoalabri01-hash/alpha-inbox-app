@@ -2,9 +2,10 @@
 // https://alpha-form-to-discord.mmoalabri01.workers.dev/
 //
 // Loads the inbox Worker directly, keeps the admin session cookie persistent,
-// and grants the browser Notification permission so the inbox v7 bell works.
+// grants the browser Notification permission so the inbox v7 bell works, and
+// lives in the system tray so notifications keep arriving in the background.
 
-const { app, BrowserWindow, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Tray, nativeImage, session, shell } = require('electron');
 const path = require('node:path');
 
 const APP_URL = 'https://alpha-form-to-discord.mmoalabri01.workers.dev/';
@@ -19,6 +20,10 @@ if (!gotLock) {
   app.quit();
 } else {
   let mainWindow = null;
+  let tray = null;
+  let isQuitting = false;
+  let trayHintShown = false;
+  const startHidden = process.argv.includes('--hidden');
 
   function isAppUrl(raw) {
     try {
@@ -37,6 +42,16 @@ if (!gotLock) {
     } catch { /* ignore invalid URLs */ }
   }
 
+  function showWindow() {
+    if (!mainWindow) {
+      createWindow();
+      return;
+    }
+    if (mainWindow.isMinimized()) mainWindow.restore();
+    mainWindow.show();
+    mainWindow.focus();
+  }
+
   function createWindow() {
     mainWindow = new BrowserWindow({
       width: 1120,
@@ -53,11 +68,14 @@ if (!gotLock) {
         nodeIntegration: false,
         sandbox: true,
         spellcheck: false,
+        // Keep live polling + notifications working while minimized/hidden.
         backgroundThrottling: false
       }
     });
 
-    mainWindow.once('ready-to-show', () => mainWindow.show());
+    mainWindow.once('ready-to-show', () => {
+      if (!startHidden) mainWindow.show();
+    });
 
     // Same-origin links (login/logout/inbox actions) stay in the app.
     // External links open in the default browser.
@@ -77,7 +95,36 @@ if (!gotLock) {
       }
     });
 
+    // Closing the window keeps the app running in the system tray so polling
+    // and notifications continue; use tray menu "الخروج" to really quit.
+    mainWindow.on('close', (event) => {
+      if (isQuitting) return;
+      event.preventDefault();
+      mainWindow.hide();
+      if (tray && !trayHintShown) {
+        trayHintShown = true;
+        try {
+          tray.displayBalloon({
+            title: 'رسائل alpha',
+            content: 'التطبيق يعمل في الخلفية وستصلك الإشعارات عند وصول رسائل جديدة.',
+            iconType: 'info'
+          });
+        } catch { /* balloon unsupported */ }
+      }
+    });
+
     mainWindow.on('closed', () => { mainWindow = null; });
+
+    // Reflect unread count in the tray tooltip (page title is "(N) رسائل alpha").
+    mainWindow.webContents.on('page-title-updated', (_event, title) => {
+      if (tray) {
+        try { tray.setToolTip(title || 'رسائل alpha'); } catch { /* ignore */ }
+      }
+    });
+
+    mainWindow.webContents.setUserAgent(
+      mainWindow.webContents.getUserAgent() + ' alphaInboxDesktop/1.1'
+    );
 
     mainWindow.loadURL(APP_URL);
 
@@ -100,6 +147,7 @@ if (!gotLock) {
             return out;
           })()`);
           console.log('SMOKE_WINDOW_TITLE=' + title);
+          console.log('SMOKE_TRAY=' + (tray ? 'yes' : 'no'));
           console.log('SMOKE_RESULT=' + JSON.stringify(info));
         } catch (err) {
           console.error('SMOKE_ERROR=' + (err && err.stack ? err.stack : String(err)));
@@ -107,6 +155,51 @@ if (!gotLock) {
         setTimeout(() => app.quit(), 250);
       });
     }
+  }
+
+  function createTray() {
+    try {
+      const iconPath = path.join(__dirname, 'build', 'icon.ico');
+      const image = nativeImage.createFromPath(iconPath);
+      tray = new Tray(image);
+      tray.setToolTip('رسائل alpha');
+      refreshTrayMenu();
+      tray.on('click', showWindow);
+      tray.on('double-click', showWindow);
+    } catch (err) {
+      tray = null;
+      console.error('TRAY_ERROR=' + (err && err.message ? err.message : String(err)));
+    }
+  }
+
+  function refreshTrayMenu() {
+    if (!tray) return;
+    let openAtLogin = false;
+    try { openAtLogin = !!app.getLoginItemSettings().openAtLogin; } catch { /* ignore */ }
+    const menu = Menu.buildFromTemplate([
+      { label: 'فتح رسائل alpha', click: showWindow },
+      { type: 'separator' },
+      {
+        label: 'تشغيل تلقائي مع Windows',
+        type: 'checkbox',
+        checked: openAtLogin,
+        click: (item) => {
+          try {
+            app.setLoginItemSettings({ openAtLogin: item.checked, args: ['--hidden'] });
+          } catch { /* ignore */ }
+          refreshTrayMenu();
+        }
+      },
+      { type: 'separator' },
+      {
+        label: 'الخروج',
+        click: () => {
+          isQuitting = true;
+          app.quit();
+        }
+      }
+    ]);
+    tray.setContextMenu(menu);
   }
 
   app.whenReady().then(() => {
@@ -129,22 +222,31 @@ if (!gotLock) {
       return extraAllowed.includes(permission);
     });
 
+    createTray();
     createWindow();
 
     app.on('activate', () => {
-      if (BrowserWindow.getAllWindows().length === 0) createWindow();
+      showWindow();
     });
   });
 
+  app.on('before-quit', () => {
+    isQuitting = true;
+  });
+
   app.on('second-instance', () => {
-    if (mainWindow) {
-      if (mainWindow.isMinimized()) mainWindow.restore();
-      mainWindow.show();
-      mainWindow.focus();
-    }
+    showWindow();
   });
 
   app.on('window-all-closed', () => {
-    app.quit();
+    // Keep running in the tray after the window is closed.
+    if (isQuitting) app.quit();
+  });
+
+  app.on('will-quit', () => {
+    if (tray) {
+      try { tray.destroy(); } catch { /* ignore */ }
+      tray = null;
+    }
   });
 }
