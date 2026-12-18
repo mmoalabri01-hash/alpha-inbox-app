@@ -5,7 +5,7 @@
 // grants the browser Notification permission so the inbox v7 bell works, and
 // lives in the system tray so notifications keep arriving in the background.
 
-const { app, BrowserWindow, Menu, Tray, nativeImage, session, shell } = require('electron');
+const { app, BrowserWindow, Menu, Notification, Tray, ipcMain, nativeImage, session, shell } = require('electron');
 const path = require('node:path');
 
 const APP_URL = 'https://alpha-form-to-discord.mmoalabri01.workers.dev/';
@@ -23,6 +23,8 @@ if (!gotLock) {
   let tray = null;
   let isQuitting = false;
   let trayHintShown = false;
+  let notificationsEnabled = true;
+  const recentNotifyTags = new Map();
   const startHidden = process.argv.includes('--hidden');
 
   function isAppUrl(raw) {
@@ -52,6 +54,38 @@ if (!gotLock) {
     mainWindow.focus();
   }
 
+  // Native Windows toasts are created in the main process: Chromium's
+  // renderer Notification API does not reach the Windows Action Center inside
+  // Electron. The inbox page calls window.AlphaNotify.show(title, body, tag).
+  function showNativeNotification(payload) {
+    if (!notificationsEnabled) return;
+    const data = payload && typeof payload === 'object' ? payload : {};
+    const title = (typeof data.title === 'string' && data.title.trim()) || 'رسالة جديدة — alpha';
+    const body = typeof data.body === 'string' ? data.body : '';
+    const tag = typeof data.tag === 'string' ? data.tag : '';
+    const now = Date.now();
+    if (tag) {
+      const prev = recentNotifyTags.get(tag);
+      if (prev && now - prev < 5000) return;
+      recentNotifyTags.set(tag, now);
+      for (const [key, at] of recentNotifyTags) {
+        if (now - at > 60000) recentNotifyTags.delete(key);
+      }
+    }
+    try {
+      if (!Notification.isSupported()) return;
+      const toast = new Notification({
+        title,
+        body,
+        icon: path.join(__dirname, 'build', 'icon.ico')
+      });
+      toast.on('click', () => { showWindow(); });
+      toast.show();
+    } catch (err) {
+      console.error('NOTIFY_ERROR=' + (err && err.message ? err.message : String(err)));
+    }
+  }
+
   function createWindow() {
     mainWindow = new BrowserWindow({
       width: 1120,
@@ -64,6 +98,7 @@ if (!gotLock) {
       autoHideMenuBar: true,
       show: false,
       webPreferences: {
+        preload: path.join(__dirname, 'preload.js'),
         contextIsolation: true,
         nodeIntegration: false,
         sandbox: true,
@@ -123,7 +158,7 @@ if (!gotLock) {
     });
 
     mainWindow.webContents.setUserAgent(
-      mainWindow.webContents.getUserAgent() + ' alphaInboxDesktop/1.1'
+      mainWindow.webContents.getUserAgent() + ' alphaInboxDesktop/' + app.getVersion()
     );
 
     mainWindow.loadURL(APP_URL);
@@ -134,7 +169,7 @@ if (!gotLock) {
         try {
           const title = mainWindow.getTitle();
           const info = await mainWindow.webContents.executeJavaScript(`(async () => {
-            const out = { title: document.title, href: location.href, notif: typeof Notification };
+            const out = { title: document.title, href: location.href, notif: typeof Notification, bridge: (typeof window.AlphaNotify) + '/' + (window.AlphaNotify && window.AlphaNotify.platform || '') + '/' + (window.AlphaNotify && typeof window.AlphaNotify.show || '') };
             try {
               if (typeof Notification !== 'undefined') {
                 out.before = Notification.permission;
@@ -178,6 +213,12 @@ if (!gotLock) {
     try { openAtLogin = !!app.getLoginItemSettings().openAtLogin; } catch { /* ignore */ }
     const menu = Menu.buildFromTemplate([
       { label: 'فتح رسائل alpha', click: showWindow },
+      {
+        label: 'إعدادات إشعارات Windows',
+        click: () => {
+          try { shell.openExternal('ms-settings:notifications'); } catch { /* ignore */ }
+        }
+      },
       { type: 'separator' },
       {
         label: 'تشغيل تلقائي مع Windows',
@@ -204,6 +245,13 @@ if (!gotLock) {
 
   app.whenReady().then(() => {
     const ses = session.defaultSession;
+
+    // Native notification bridge (renderer -> main-process Windows toast).
+    ipcMain.on('alpha:notify', (_event, payload) => showNativeNotification(payload));
+    ipcMain.on('alpha:set-enabled', (_event, on) => { notificationsEnabled = !!on; });
+    ipcMain.on('alpha:open-settings', () => {
+      try { shell.openExternal('ms-settings:notifications'); } catch { /* ignore */ }
+    });
 
     // Grant notifications (needed by the inbox v7 bell + live polling).
     const extraAllowed = ['notifications', 'clipboard-read', 'clipboard-sanitized-write', 'fullscreen'];

@@ -9,8 +9,8 @@
 
 | النظام | الملف | الرابط |
 |---|---|---|
-| Android 6.0+ | `alpha-Inbox-1.1.0.apk` | [تحميل APK](https://github.com/mmoalabri01-hash/alpha-inbox-app/releases/download/v1.1.0/alpha-Inbox-1.1.0.apk) |
-| Windows 10/11 (x64) | `alpha-Inbox-Setup-1.1.0.exe` | [تحميل EXE](https://github.com/mmoalabri01-hash/alpha-inbox-app/releases/download/v1.1.0/alpha-Inbox-Setup-1.1.0.exe) |
+| Android 6.0+ | `alpha-Inbox-1.1.1.apk` | [تحميل APK](https://github.com/mmoalabri01-hash/alpha-inbox-app/releases/download/v1.1.1/alpha-Inbox-1.1.1.apk) |
+| Windows 10/11 (x64) | `alpha-Inbox-Setup-1.1.1.exe` | [تحميل EXE](https://github.com/mmoalabri01-hash/alpha-inbox-app/releases/download/v1.1.1/alpha-Inbox-Setup-1.1.1.exe) |
 
 ### التثبيت
 - **Android:** افتح ملف APK، واسمح بالتثبيت من مصادر غير معروفة عند طلب النظام (لأن التطبيق موقّع بشهادة مطوّر خاصة وليس عبر Google Play).
@@ -33,10 +33,14 @@
 
 ### تطبيق Windows
 - بعد التثبيت يعمل التطبيق كالمعتاد، وعند إغلاق النافذة (X) يستمر في **علبة النظام (System Tray)** لتصلك الإشعارات في الخلفية.
+- **إصلاح 1.1.1:** الإشعارات تُعرض الآن كإشعارات Windows أصلية عبر العملية الرئيسية (جسر preload) — إشعارات 1.1.0 لم تكن تصل إلى مركز إشعارات Windows.
 - اضغط أيقونة التطبيق في علبة النظام لفتحه، أو استخدم قائمتها لـ:
   - **فتح رسائل alpha**
+  - **إعدادات إشعارات Windows**
   - **تشغيل تلقائي مع Windows** (يبدأ مخفيًا في علبة النظام)
   - **الخروج** (إغلاق كامل)
+- عند التحديث من 1.1.0: أخرج النسخة القديمة من قائمة علبة النظام (**الخروج**) ثم ثبّت 1.1.1.
+- إذا كنت تلعب لعبة بملء الشاشة أو مفعّل «عدم الإزعاج» فقد يذهب الإشعار إلى مركز الإشعارات بدل ظهور شريط مؤقت.
 
 ## المزايا
 - فتح صندوق الرسائل في نافذة تطبيق مستقلة بأيقونة alpha واسم «رسائل alpha».
@@ -52,7 +56,7 @@ cd windows
 npm install
 npm run build
 ```
-الناتج: `windows/dist/alpha-Inbox-Setup-1.1.0.exe`
+الناتج: `windows/dist/alpha-Inbox-Setup-1.1.1.exe`
 
 ### Android
 ```bash
